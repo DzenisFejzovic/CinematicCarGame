@@ -1,0 +1,46 @@
+{
+  "name": "lua",
+  "tree": {
+    "$className": "DataModel",
+
+    "ReplicatedStorage": {
+      "KiwiBird": {
+        "$path": "src/KiwiBird"
+      },
+ 
+        "Controllers": {
+        "$path": "src/Controllers"
+      },
+
+       "Arrays": {
+        "$path": "src/Arrays"
+      }
+   
+    },
+
+    "ServerScriptService": {
+      "Server": {
+        "$path": "src/server"
+      },
+       "Services": {
+        "$path": "src/Services"
+      },
+      "Packages": {
+        "$path": "src/Packages"
+      }
+    },
+
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Client": {
+          "$path": "src/client"
+        }
+      }
+    },
+    "SoundService": {
+      "$properties": {
+        "RespectFilteringEnabled": true
+      }
+    }
+  }
+}
