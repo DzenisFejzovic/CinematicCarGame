@@ -43,37 +43,6 @@ local hitboxConnections = {}
 -- Cleanup guard to prevent infinite cleanup loops
 local cleanupInProgress = {}
 
--- Nitro boost state
-local isNitroActive = {}
-local nitroConnections = {}
-local originalMaxSpeed = {}
-
--- Nitro Configuration
-local NitroConfig = {
-	maxFuel = 100,
-	fuelConsumptionRate = 25,
-	fuelRegenRate = 10,
-	cooldownTime = 2,
-	minFuelToActivate = 15,
-
-	groundSpeedMultiplier = 1.5,
-	groundAccelerationBoost = 2.6,
-
-	airForwardForce = 300000,
-	airUpwardForce = 50000,
-
-	-- [NEW] Linear Air Rotation Settings
-	-- "Linear" means it stops when you stop pressing, and starts immediately.
-	airTurnSpeed = 3.5, -- Max Rotation Speed (Higher = spins faster)
-	airTurnResponsiveness = 120, -- Snappiness (Higher = stops/starts faster, rigid feel)
-
-	fovBoost = 15,
-	shakeMultiplier = 3,
-
-	-- Smoothing
-	boostTransitionTime = 0.3,
-}
-
 -- Camera Effects Configuration
 local CameraEffects = {
 	baseFOV = 70,
@@ -177,87 +146,9 @@ end
 -- Calculate current power based on velocity and max speed
 local function calculatePower(seat, currentVelocity)
 	local maxPower = seat.Parent:GetAttribute("power") or 100
-	local maxSpeed = originalMaxSpeed[seat] or seat.MaxSpeed
+	local maxSpeed = seat.MaxSpeed
 	local speedRatio = math.abs(currentVelocity) / maxSpeed
 	return maxPower * math.clamp(speedRatio, 0, 1)
-end
-
--- Check if vehicle is grounded (for nitro system)
-local function isVehicleGrounded(seat)
-	-- Safety check
-	if not seat or not seat.Parent then
-		return false
-	end
-
-	local TireMark1 = seat.Parent:FindFirstChild("TireMark1")
-	local TireMark2 = seat.Parent:FindFirstChild("TireMark2")
-
-	if not TireMark1 or not TireMark2 then
-		return false
-	end
-
-	local ray1 = Essentials.FireRaycast(TireMark1.Fire1.WorldPosition, Vector3.new(0, -5, 0), { seat.Parent })
-	local ray2 = Essentials.FireRaycast(TireMark1.Fire2.WorldPosition, Vector3.new(0, -5, 0), { seat.Parent })
-	local ray3 = Essentials.FireRaycast(TireMark2.Fire1.WorldPosition, Vector3.new(0, -5, 0), { seat.Parent })
-	local ray4 = Essentials.FireRaycast(TireMark2.Fire2.WorldPosition, Vector3.new(0, -5, 0), { seat.Parent })
-
-	return ray1["hit"] and ray2["hit"] and ray3["hit"] and ray4["hit"]
-end
-
--- Apply air boost forces (Nitro)
-local function applyAirBoost(seat, dt)
-	if not seat or not seat.Parent then
-		return
-	end
-
-	local mainPart = seat.Parent:FindFirstChild("Main") or seat.Parent.PrimaryPart or seat
-	if not mainPart then
-		return
-	end
-
-	local lookVector = mainPart.CFrame.LookVector
-	local horizontalLook = Vector3.new(lookVector.X, 0, lookVector.Z).Unit
-
-	local forwardForce = -horizontalLook * NitroConfig.airForwardForce * dt
-	local upwardForce = Vector3.new(0, NitroConfig.airUpwardForce * dt, 0)
-
-	mainPart:ApplyImpulse(forwardForce + upwardForce)
-end
-
--- [NEW] LINEAR Air Rotation Logic
--- This calculates target velocity vs current velocity to make it snappy
-local function applyAirRotation(seat, dt)
-	if not seat or not seat.Parent then
-		return
-	end
-
-	local mainPart = seat.Parent:FindFirstChild("Main") or seat.Parent.PrimaryPart or seat
-	if not mainPart then
-		return
-	end
-
-	-- 1. Determine Desired Speed
-	-- If Steer is 0, Target is 0 (this creates the braking effect)
-	-- Negative sign because SteerFloat +1 is usually Left/Right depending on axis, usually needs flip for Yaw
-	local targetYVelocity = -seat.SteerFloat * NitroConfig.airTurnSpeed
-
-	-- 2. Get Current Rotational Speed (Local Space)
-	-- We convert world angular velocity to object space to isolate the Y-yaw
-	local currentRotVelocity = mainPart.CFrame:VectorToObjectSpace(mainPart.AssemblyAngularVelocity)
-
-	-- 3. Calculate Difference
-	local diffY = targetYVelocity - currentRotVelocity.Y
-
-	-- 4. Apply Correction Impulse
-	-- "stiffness" determines how fast we bridge the gap.
-	-- We multiply by Mass so heavy cars turn just as fast as light cars.
-	local stiffness = NitroConfig.airTurnResponsiveness * mainPart.AssemblyMass * dt
-
-	local torqueImpulse = Vector3.new(0, diffY * stiffness, 0)
-
-	-- Convert back to world space to apply
-	local worldImpulse = mainPart.CFrame:VectorToWorldSpace(torqueImpulse)
-	mainPart:ApplyAngularImpulse(worldImpulse)
 end
 
 -- Cleanup all states for a seat
@@ -275,12 +166,6 @@ local function cleanupSeatStates(seat)
 	flipCorrectionActive[seat] = nil
 	flipStartTime[seat] = nil
 	lastFlipCheck[seat] = nil
-	isNitroActive[seat] = nil
-	if nitroConnections[seat] then
-		nitroConnections[seat]:Disconnect()
-		nitroConnections[seat] = nil
-	end
-	originalMaxSpeed[seat] = nil
 	wheelRadiusCache[seat] = nil
 end
 
@@ -502,7 +387,7 @@ function VehicleController.UpdateCameraEffects(seat, dt)
 	local velocity = mainPart.AssemblyLinearVelocity
 	local horizontalVelocity = Vector3.new(velocity.X, 0, velocity.Z)
 	local speed = horizontalVelocity.Magnitude
-	local maxSpeed = originalMaxSpeed[seat] or seat.MaxSpeed
+	local maxSpeed = seat.MaxSpeed
 
 	local speedPercent = math.clamp(speed / maxSpeed, 0, 1)
 	local forwardSpeed = velocity:Dot(-mainPart.CFrame.LookVector)
@@ -513,11 +398,6 @@ function VehicleController.UpdateCameraEffects(seat, dt)
 	-- FOV EFFECT
 	local targetFOV = CameraEffects.baseFOV + (CameraEffects.maxFOV - CameraEffects.baseFOV) * speedPercent
 	targetFOV = targetFOV + fallingPercent * 10
-
-	-- Add nitro FOV boost
-	if isNitroActive[seat] then
-		targetFOV = targetFOV + NitroConfig.fovBoost
-	end
 
 	CameraEffects.currentFOV = lerp(CameraEffects.currentFOV, targetFOV, dt * CameraEffects.fovSmoothness)
 	camera.FieldOfView = CameraEffects.currentFOV
@@ -561,11 +441,6 @@ function VehicleController.UpdateCameraEffects(seat, dt)
 
 	if isDrifting[seat] then
 		shakeIntensity = shakeIntensity * CameraEffects.driftShakeMultiplier
-	end
-
-	-- Add nitro shake boost
-	if isNitroActive[seat] then
-		shakeIntensity = shakeIntensity * NitroConfig.shakeMultiplier
 	end
 
 	if speed > maxSpeed * 0.7 then
@@ -635,7 +510,7 @@ function VehicleController.Brake(enabled)
 
 	if enabled then
 		local currentSpeed = velocityState[currentSeat] or 0
-		local minSpeedRequired = (originalMaxSpeed[currentSeat] or currentSeat.MaxSpeed) * 0.5
+		local minSpeedRequired = currentSeat.MaxSpeed * 0.5
 
 		isBraking[currentSeat] = true
 		constraintFolder.BR.AngularLimitsEnabled = true
@@ -709,192 +584,6 @@ function VehicleController.Brake(enabled)
 	end
 end
 
--- Get current nitro fuel percentage (0 to 1)
-function VehicleController.GetNitroFuel()
-	if currentSeat and currentSeat.Parent then
-		return (currentSeat.Parent:GetAttribute("nitro") or NitroConfig.maxFuel) / NitroConfig.maxFuel
-	end
-	return 0
-end
-
--- Check if nitro is currently active
-function VehicleController.IsNitroActive()
-	if currentSeat then
-		return isNitroActive[currentSeat] or false
-	end
-	return false
-end
-
--- Check if nitro is on cooldown
-function VehicleController.IsNitroCooldown()
-	if currentSeat then
-		return currentSeat:GetAttribute("NitroCooldown") or false
-	end
-	return false
-end
-
-function VehicleController.Nitro(enabled)
-	if not currentSeat or not currentSeat.Parent then
-		return false
-	end
-
-	local seat = currentSeat
-	local constraints = seat.Parent:FindFirstChild("Constraints")
-	local mainPart = seat.Parent:FindFirstChild("Main") or seat.Parent.PrimaryPart or seat
-
-	if not constraints or not mainPart then
-		return false
-	end
-
-	if enabled then
-		-- ACTIVATION CHECKS
-		if isNitroActive[seat] then
-			return true
-		end
-
-		if seat:GetAttribute("NitroCooldown") then
-			print("Nitro on cooldown!")
-			return false
-		end
-
-		local currentFuel = seat.Parent:GetAttribute("nitro") or NitroConfig.maxFuel
-		if currentFuel < NitroConfig.minFuelToActivate then
-			print("Not enough nitro fuel! Current:", currentFuel)
-			return false
-		end
-
-		-- ACTIVATE NITRO
-		isNitroActive[seat] = true
-		print("NITRO ACTIVATED! Requesting server...")
-
-		local baseMaxSpeed = originalMaxSpeed[seat] or seat.MaxSpeed
-		local boostedMaxSpeed = baseMaxSpeed * NitroConfig.groundSpeedMultiplier
-
-		-- Notify server (Server handles fuel and effects)
-		VehicleServiceEvent:FireServer({
-			["Action"] = "SetNitroActive",
-			["Enabled"] = true,
-			["Seat"] = seat,
-		})
-
-		-- Smoothly increase max speed for ground boost
-		local speedTween = TweenService:Create(
-			seat,
-			TweenInfo.new(NitroConfig.boostTransitionTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-			{ MaxSpeed = boostedMaxSpeed }
-		)
-		speedTween:Play()
-
-		-- NITRO UPDATE LOOP (Physics Only)
-		nitroConnections[seat] = RunService.RenderStepped:Connect(function(dt)
-			-- Safety check
-			if not seat or not seat.Parent or not isNitroActive[seat] or not currentSeat then
-				if nitroConnections[seat] then
-					nitroConnections[seat]:Disconnect()
-					nitroConnections[seat] = nil
-				end
-				return
-			end
-
-			-- Start check: If server disabled nitro (ran out of fuel), we must stop
-			-- We check the attribute.
-			local isServerActive = seat:GetAttribute("NitroActive")
-			-- We allow a small grace period for latency? Or just stop if attribute is false?
-			-- Wait, when we first click, attribute might be nil/false until server confirms.
-			-- So strictly relying on attribute might cause jitter.
-			-- BUT if fuel is 0, we can stop locally.
-
-			local fuel = seat.Parent:GetAttribute("nitro") or 0
-			if fuel <= 0 then
-				print("Nitro fuel depleted (Local check)!")
-				VehicleController.Nitro(false)
-				return
-			end
-
-			-- If the server Force disables it (via Cooldown attribute maybe?)
-			if seat:GetAttribute("NitroCooldown") then
-				VehicleController.Nitro(false)
-				return
-			end
-
-			-- LISTEN TO FORCE STOP?
-			-- "ForceNitroOff" event should call VehicleController.Nitro(false) if we hook it up.
-			-- For now, reliance on fuel check is good.
-
-			-- APPLY BOOST BASED ON GROUND/AIR STATE
-			local grounded = isVehicleGrounded(seat)
-
-			if grounded then
-				-- Ground boost: Enhanced acceleration through velocity state
-				local currentVelocity = velocityState[seat] or 0
-				local targetVelocity = boostedMaxSpeed * seat.ThrottleFloat
-
-				if seat.ThrottleFloat > 0 and currentVelocity < targetVelocity then
-					local boostAcceleration = (baseMaxSpeed * 0.2) * NitroConfig.groundAccelerationBoost * dt
-					velocityState[seat] = math.min(currentVelocity + boostAcceleration, targetVelocity)
-				end
-			else
-				-- Air boost: Apply thrust forces
-				applyAirBoost(seat, dt)
-			end
-		end)
-
-		return true
-	else
-		-- DEACTIVATE NITRO
-		if not isNitroActive[seat] then
-			return false
-		end
-
-		isNitroActive[seat] = false
-		print("NITRO DEACTIVATED!")
-
-		-- Disconnect update loop
-		if nitroConnections[seat] then
-			nitroConnections[seat]:Disconnect()
-			nitroConnections[seat] = nil
-		end
-
-		-- Notify server to stop
-		VehicleServiceEvent:FireServer({
-			["Action"] = "SetNitroActive",
-			["Enabled"] = false,
-			["Seat"] = seat,
-		})
-
-		-- Get original max speed
-		local baseMaxSpeed = originalMaxSpeed[seat] or seat.MaxSpeed / NitroConfig.groundSpeedMultiplier
-
-		-- Smoothly restore original max speed
-		local speedTween = TweenService:Create(
-			seat,
-			TweenInfo.new(NitroConfig.boostTransitionTime * 2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-			{ MaxSpeed = baseMaxSpeed }
-		)
-		speedTween:Play()
-
-		-- Clamp current velocity if it exceeds original max speed
-		if velocityState[seat] and velocityState[seat] > baseMaxSpeed then
-			local reduceConnection
-			reduceConnection = RunService.RenderStepped:Connect(function(dt)
-				-- Safety check
-				if not seat or not seat.Parent then
-					reduceConnection:Disconnect()
-					return
-				end
-
-				if velocityState[seat] and velocityState[seat] > baseMaxSpeed then
-					velocityState[seat] = velocityState[seat] - (baseMaxSpeed * 0.5 * dt)
-				else
-					reduceConnection:Disconnect()
-				end
-			end)
-		end
-
-		return true
-	end
-end
-
 -- Full cleanup function for when vehicle is destroyed or player exits
 local function performFullCleanup(seat)
 	if not seat then
@@ -919,15 +608,6 @@ local function performFullCleanup(seat)
 	if Connections["VehicleDestroy"] then
 		Connections["VehicleDestroy"]:Disconnect()
 		Connections["VehicleDestroy"] = nil
-	end
-
-	-- Deactivate nitro if active
-	if isNitroActive[seat] then
-		isNitroActive[seat] = false
-		if nitroConnections[seat] then
-			nitroConnections[seat]:Disconnect()
-			nitroConnections[seat] = nil
-		end
 	end
 
 	-- Cleanup hitbox connections
@@ -969,14 +649,6 @@ function VehicleController.SeatListener()
 			local seat = hum.SeatPart
 
 			if seat and seat:IsA("VehicleSeat") then
-				local NitroBarContainer = plr.PlayerGui.MainGameUi.CarNitroBar
-
-				NitroBarContainer.Visible = true
-
-				local NitroBar = NitroBarContainer.NitroHolder.barHolderParent.barHolder.trueBarHolder.bar
-
-				local speedText = NitroBarContainer.TextLabel
-
 				currentSeat = seat
 				camera.CameraSubject = char.Humanoid
 				hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
@@ -1037,10 +709,6 @@ function VehicleController.SeatListener()
 				flipStartTime[seat] = nil
 				lastFlipCheck[seat] = 0
 
-				-- Initialize nitro states
-				isNitroActive[seat] = false
-				originalMaxSpeed[seat] = seat.MaxSpeed -- Store original max speed
-
 				-- Initialize camera effects
 				CameraEffects.currentFOV = CameraEffects.baseFOV
 				CameraEffects.currentOffset = Vector3.new(0, 0, 0)
@@ -1099,8 +767,6 @@ function VehicleController.SeatListener()
 					-- 	return
 					-- end
 
-					NitroBar.Size = UDim2.fromScale(seat.Parent:GetAttribute("nitro") / 100, 1)
-
 					local currentVelocity = velocityState[seat]
 					if currentVelocity == nil then
 						return
@@ -1149,8 +815,6 @@ function VehicleController.SeatListener()
 							velocityState[seat] = currentVelocity
 						end
 					end
-
-					speedText.Text = math.floor(actualSpeed)
 
 					local ray1 =
 						Essentials.FireRaycast(TireMark1.Fire1.WorldPosition, Vector3.new(0, -5, 0), { vehicleModel })
@@ -1234,11 +898,6 @@ function VehicleController.SeatListener()
 
 					local allWheelsGrounded = ray1["hit"] and ray2["hit"] and ray3["hit"] and ray4["hit"]
 
-					-- [NEW] AIR CONTROL LOGIC (Linear Rotation)
-					if not allWheelsGrounded then
-						applyAirRotation(seat, dt)
-					end
-
 					local shouldDrift = false
 
 					if speed > minSpeedForDrift and allWheelsGrounded then
@@ -1315,8 +974,6 @@ function VehicleController.SeatListener()
 
 					previousYVelocity[seat] = yVelocity
 
-					-- Update nitro fuel regeneration
-
 					-- Update Camera Effects
 					VehicleController.UpdateCameraEffects(seat, dt)
 
@@ -1329,7 +986,7 @@ function VehicleController.SeatListener()
 							["Action"] = "UpdateSpeed",
 							["Seat"] = seat,
 							["Speed"] = math.abs(forwardSpeed),
-							["MaxSpeed"] = originalMaxSpeed[seat] or seat.MaxSpeed,
+							["MaxSpeed"] = seat.MaxSpeed,
 						})
 					end
 
@@ -1373,10 +1030,6 @@ function VehicleController.SeatListener()
 					performFullCleanup(currentSeat)
 				end
 
-				local NitroBarContainer = plr.PlayerGui.MainGameUi.CarNitroBar
-
-				NitroBarContainer.Visible = false
-
 				AnimationController.StopLoopedAnimation(false, 2)
 
 				-- Re-enable humanoid states
@@ -1393,17 +1046,7 @@ function VehicleController.SeatListener()
 	plr.CharacterAdded:Connect(setupCharacter)
 end
 
-local function setupClientListener()
-	VehicleServiceEvent.OnClientEvent:Connect(function(argtable)
-		if argtable["Action"] == "ForceNitroOff" then
-			print("Server forced nitro off!")
-			VehicleController.Nitro(false)
-		end
-	end)
-end
-
 function VehicleController.Handler()
-	setupClientListener()
 	VehicleController.SeatListener()
 end
 
