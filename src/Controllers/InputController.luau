@@ -33,6 +33,10 @@ local function Actions(action, stop)
 		CameraController.Shoulder(char, InputController.locked)
 	elseif action == "Brake" then
 		VehicleController.Brake(not stop)
+	elseif action == "SwitchCams" then
+		if not stop then
+			VehicleController.SwitchCams()
+		end
 	end
 end
 

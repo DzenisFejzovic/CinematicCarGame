@@ -43,6 +43,16 @@ local hitboxConnections = {}
 -- Cleanup guard to prevent infinite cleanup loops
 local cleanupInProgress = {}
 
+-- Camera switching state
+local currentCameraIndex = 0 -- 0 = default first-person, 1+ = cam attachments, -1 = cinematic
+local cameraOverrideConnection = nil
+local cinematicCameraActive = false
+local CINEMATIC_SWITCH_INTERVAL = 5 -- seconds between cinematic camera position changes
+local CINEMATIC_MIN_HEIGHT = 20
+local CINEMATIC_MAX_HEIGHT = 50
+local CINEMATIC_MIN_DISTANCE = 30
+local CINEMATIC_MAX_DISTANCE = 80
+
 -- Camera Effects Configuration
 local CameraEffects = {
 	baseFOV = 70,
@@ -613,6 +623,19 @@ local function performFullCleanup(seat)
 	-- Cleanup hitbox connections
 	VehicleController.CleanupHitboxDetection(seat)
 
+	-- Reset camera switch state (inline since function is defined later)
+	if cameraOverrideConnection then
+		cameraOverrideConnection:Disconnect()
+		cameraOverrideConnection = nil
+	end
+	cinematicCameraActive = false
+	currentCameraIndex = 0
+	camera.CameraType = Enum.CameraType.Custom
+	local humanoid = plr.Character and plr.Character:FindFirstChild("Humanoid")
+	if humanoid then
+		camera.CameraSubject = humanoid
+	end
+
 	-- Reset camera effects (will check for Results state internally)
 	VehicleController.ResetCameraEffects()
 
@@ -1044,6 +1067,209 @@ function VehicleController.SeatListener()
 		setupCharacter(plr.Character)
 	end
 	plr.CharacterAdded:Connect(setupCharacter)
+end
+
+-- Stop any active camera override (cinematic or attachment)
+local function stopCameraOverride()
+	if cameraOverrideConnection then
+		cameraOverrideConnection:Disconnect()
+		cameraOverrideConnection = nil
+	end
+	cinematicCameraActive = false
+	camera.CameraType = Enum.CameraType.Custom
+
+	local humanoid = plr.Character and plr.Character:FindFirstChild("Humanoid")
+	if humanoid then
+		camera.CameraSubject = humanoid
+	end
+end
+
+-- Generate a random cinematic camera position around the vehicle
+local function getRandomCinematicPosition(vehiclePosition)
+	local angle = math.random() * math.pi * 2
+	local distance = CINEMATIC_MIN_DISTANCE + math.random() * (CINEMATIC_MAX_DISTANCE - CINEMATIC_MIN_DISTANCE)
+	local height = CINEMATIC_MIN_HEIGHT + math.random() * (CINEMATIC_MAX_HEIGHT - CINEMATIC_MIN_HEIGHT)
+
+	local offsetX = math.cos(angle) * distance
+	local offsetZ = math.sin(angle) * distance
+
+	return vehiclePosition + Vector3.new(offsetX, height, offsetZ)
+end
+
+-- Start cinematic camera mode
+local function startCinematicCamera(seat)
+	if not seat or not seat.Parent then
+		return
+	end
+
+	local vehicleModel = seat.Parent
+	local mainPart = vehicleModel:FindFirstChild("Main") or vehicleModel.PrimaryPart or seat
+	if not mainPart then
+		return
+	end
+
+	stopCameraOverride() -- Clean up previous connection
+
+	cinematicCameraActive = true
+	camera.CameraType = Enum.CameraType.Scriptable
+
+	local lastSwitchTime = 0
+	local currentCinematicPosition = getRandomCinematicPosition(mainPart.Position)
+
+	-- Initial camera position
+	camera.CFrame = CFrame.new(currentCinematicPosition, mainPart.Position)
+
+	cameraOverrideConnection = RunService.RenderStepped:Connect(function(dt)
+		-- Safety check
+		if not seat or not seat.Parent or not mainPart or not mainPart.Parent then
+			stopCameraOverride()
+			return
+		end
+
+		local vehiclePosition = mainPart.Position
+		local currentTime = tick()
+
+		-- Switch camera position every CINEMATIC_SWITCH_INTERVAL seconds
+		if currentTime - lastSwitchTime >= CINEMATIC_SWITCH_INTERVAL then
+			lastSwitchTime = currentTime
+			currentCinematicPosition = getRandomCinematicPosition(vehiclePosition)
+		end
+
+		-- Smoothly interpolate camera position and always look at the car
+		local targetCFrame = CFrame.new(currentCinematicPosition, vehiclePosition)
+		camera.CFrame = camera.CFrame:Lerp(targetCFrame, dt * 3)
+	end)
+end
+
+-- Switch to a specific camera attachment
+local function switchToCamAttachment(seat, camAttachment)
+	if not seat or not seat.Parent then
+		return
+	end
+
+	stopCameraOverride() -- Clean up previous connection
+
+	local vehicleModel = seat.Parent
+	local mainPart = vehicleModel:FindFirstChild("Main") or vehicleModel.PrimaryPart or seat
+	if not mainPart or not camAttachment then
+		return
+	end
+
+	camera.CameraType = Enum.CameraType.Scriptable
+
+	-- Connect camera to the attachment
+	cameraOverrideConnection = RunService.RenderStepped:Connect(function()
+		-- Safety check
+		if
+			not seat
+			or not seat.Parent
+			or not mainPart
+			or not mainPart.Parent
+			or not camAttachment
+			or not camAttachment.Parent
+		then
+			if cameraOverrideConnection then
+				cameraOverrideConnection:Disconnect()
+				cameraOverrideConnection = nil
+			end
+			return
+		end
+
+		-- Check if vehicle is destroyed
+		if not vehicleModel.Parent then
+			stopCameraOverride()
+			return
+		end
+
+		-- Position camera at attachment
+		-- Note: We trust the attachment's CFrame includes rotation
+		camera.CFrame = camAttachment.WorldCFrame
+	end)
+end
+
+-- Return to default first-person camera
+local function returnToDefaultCamera(_seat)
+	stopCameraOverride()
+	currentCameraIndex = 0
+
+	camera.CameraType = Enum.CameraType.Custom
+
+	local humanoid = plr.Character and plr.Character:FindFirstChild("Humanoid")
+	if humanoid then
+		camera.CameraSubject = humanoid
+	end
+end
+
+-- Main SwitchCams function
+function VehicleController.SwitchCams()
+	if not currentSeat or not currentSeat.Parent then
+		return
+	end
+
+	local vehicleModel = currentSeat.Parent
+	local mainPart = vehicleModel:FindFirstChild("Main")
+	if not mainPart then
+		return
+	end
+
+	-- Get Cams folder
+	local camsFolder = mainPart:FindFirstChild("Cams")
+	local camAttachments = {}
+
+	if camsFolder then
+		for _, child in ipairs(camsFolder:GetChildren()) do
+			if child:IsA("Attachment") then
+				table.insert(camAttachments, child)
+			end
+		end
+		-- Sort attachments by name for consistent order
+		table.sort(camAttachments, function(a, b)
+			return a.Name < b.Name
+		end)
+	end
+
+	local totalCams = #camAttachments
+
+	-- If currently in cinematic mode, return to default
+	if cinematicCameraActive then
+		returnToDefaultCamera(currentSeat)
+		print("[SwitchCams] Returned to default camera")
+		return
+	end
+
+	-- Increment camera index
+	currentCameraIndex = currentCameraIndex + 1
+
+	-- Cycle through: default (0) -> cam attachments (1 to n) -> cinematic (-1) -> default (0)
+	if currentCameraIndex <= totalCams and currentCameraIndex > 0 then
+		-- Switch to camera attachment
+		local targetCam = camAttachments[currentCameraIndex]
+		switchToCamAttachment(currentSeat, targetCam)
+		print(
+			"[SwitchCams] Switched to camera: "
+				.. currentCameraIndex
+				.. "/"
+				.. totalCams
+				.. " ("
+				.. targetCam.Name
+				.. ")"
+		)
+	elseif currentCameraIndex > totalCams then
+		-- Switch to cinematic mode
+		currentCameraIndex = -1
+		startCinematicCamera(currentSeat)
+		print("[SwitchCams] Switched to cinematic camera mode")
+	else
+		-- Return to default (shouldn't normally hit this, but safety)
+		returnToDefaultCamera(currentSeat)
+		print("[SwitchCams] Returned to default camera")
+	end
+end
+
+-- Reset camera state when exiting vehicle
+function VehicleController.ResetCameraSwitch()
+	stopCameraOverride()
+	currentCameraIndex = 0
 end
 
 function VehicleController.Handler()
